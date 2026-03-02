@@ -1,12 +1,15 @@
 ﻿using System;
 using System.Diagnostics;
+using System.Globalization;
+using System.IO;
 using System.Threading;
 
 class Program
 {
-    private const double CpuThreshold = 90.0;
+    private static double CpuThreshold = 90.0;
     private const int CheckIntervalMs = 5000;
     private const int CpuSampleMs = 500;
+    private const string ThresholdFileName = "Threshhold.txt";
 
     static void Main()
     {
@@ -14,6 +17,8 @@ class Program
         Console.WriteLine("CPU Process Monitor Started");
         Console.WriteLine(new string('-', 85));
         Console.WriteLine();
+
+        CpuThreshold = LoadCpuThreshold();
 
         //while (true)
         //{
@@ -50,10 +55,66 @@ class Program
         //}
     }
 
+    static double LoadCpuThreshold()
+    {
+        var candidatePaths = new[]
+        {
+            Path.Combine(AppContext.BaseDirectory, ThresholdFileName),
+            Path.Combine(Environment.CurrentDirectory, ThresholdFileName),
+            ThresholdFileName
+        };
+
+        foreach (var path in candidatePaths)
+        {
+            try
+            {
+                if (!File.Exists(path))
+                    continue;
+
+                var text = File.ReadAllText(path).Trim();
+
+                if (string.IsNullOrEmpty(text))
+                    continue;
+
+                if (double.TryParse(text, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var value) ||
+                    double.TryParse(text, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.CurrentCulture, out value))
+                {
+                    // Clamp to reasonable CPU percentage range
+                    if (value < 0) value = 0;
+                    if (value > 100) value = 100;
+
+                    Console.ForegroundColor = ConsoleColor.Cyan;
+                    Console.WriteLine($"Loaded CPU threshold {value:F2}% from '{path}'");
+                    Console.ResetColor();
+
+                    return value;
+                }
+                else
+                {
+                    Console.ForegroundColor = ConsoleColor.DarkYellow;
+                    Console.WriteLine($"Unable to parse threshold in '{path}': '{text}'");
+                    Console.ResetColor();
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.ForegroundColor = ConsoleColor.DarkRed;
+                Console.WriteLine($"Failed reading threshold file '{path}': {ex.Message}");
+                Console.ResetColor();
+            }
+        }
+
+        Console.ForegroundColor = ConsoleColor.Yellow;
+        Console.WriteLine($"Using default CPU threshold {CpuThreshold:F2}%");
+        Console.ResetColor();
+
+        return CpuThreshold;
+    }
+
     static void PrintHeader()
     {
         Console.ForegroundColor = ConsoleColor.Cyan;
-        Console.WriteLine($"Scan Time: {DateTime.Now}");
+        Console.WriteLine($"Scan Time: {DateTime.Now}    Threshold: {CpuThreshold:F2}%");
         Console.WriteLine(new string('-', 85));
         Console.WriteLine(
             $"{Pad("Process", 25)}" +
