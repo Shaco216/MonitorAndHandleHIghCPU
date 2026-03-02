@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Management;
 using System.Threading;
 
 class Program
@@ -114,7 +115,7 @@ class Program
     static void PrintHeader()
     {
         Console.ForegroundColor = ConsoleColor.Cyan;
-        Console.WriteLine($"Scan Time: {DateTime.Now}    Threshold: {CpuThreshold:F2}%");
+        Console.WriteLine($"Scan Time: {DateTime.Now}    Threshold: {CpuThreshold:F02}%");
         Console.WriteLine(new string('-', 85));
         Console.WriteLine(
             $"{Pad("Process", 25)}" +
@@ -166,14 +167,81 @@ class Program
     {
         try
         {
-            string filePath = process.MainModule.FileName;
+            string filePath = null;
+            string args = string.Empty;
+
+            // Try to get path from MainModule (may throw for system processes)
+            try
+            {
+                filePath = process.MainModule?.FileName;
+            }
+            catch
+            {
+                // ignore - fallback to WMI below
+            }
+
+            // Try to get full command line via WMI (may require System.Management)
+            string commandLine = null;
+            try
+            {
+                commandLine = GetCommandLine(process.Id);
+            }
+            catch
+            {
+                // ignore, we may still have filePath
+            }
+
+            if (!string.IsNullOrEmpty(commandLine))
+            {
+                var (exe, remaining) = SplitCommandLine(commandLine);
+                if (string.IsNullOrEmpty(filePath))
+                    filePath = exe;
+                else
+                    args = remaining;
+            }
+
+            if (string.IsNullOrEmpty(filePath))
+                throw new InvalidOperationException("Kann den Pfad zur ausführbaren Datei nicht ermitteln.");
+
+            string folder = Path.GetDirectoryName(filePath);
+
+            // Öffne Explorer und selektiere die Datei
+            try
+            {
+                Process.Start("explorer.exe", $"/select,\"{filePath}\"");
+            }
+            catch
+            {
+                // Ignoriere Fehler beim Öffnen des Explorers
+            }
+
             string processName = process.ProcessName;
             int pid = process.Id;
 
-            process.Kill();
-            process.WaitForExit();
+            // Beende Prozess
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill();
+                    process.WaitForExit();
+                }
+            }
+            catch (Exception exKill)
+            {
+                throw new InvalidOperationException($"Prozess konnte nicht beendet werden: {exKill.Message}");
+            }
 
-            Process.Start(filePath);
+            // Starte EXE neu mit evtl. Argumenten
+            var psi = new ProcessStartInfo
+            {
+                FileName = filePath,
+                Arguments = args,
+                UseShellExecute = true,
+                WorkingDirectory = folder ?? string.Empty
+            };
+
+            Process.Start(psi);
 
             Console.ForegroundColor = ConsoleColor.Blue;
             Console.WriteLine(
@@ -199,6 +267,63 @@ class Program
             Console.WriteLine($"   Restart failed: {ex.Message}");
             Console.ResetColor();
         }
+    }
+
+    // Versucht per WMI die vollständige CommandLine zu lesen
+    static string GetCommandLine(int pid)
+    {
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(
+                $"SELECT CommandLine FROM Win32_Process WHERE ProcessId = {pid}");
+            using var results = searcher.Get();
+            foreach (ManagementObject mo in results)
+            {
+                return mo["CommandLine"] as string;
+            }
+        }
+        catch
+        {
+            // WMI kann fehlschlagen (z. B. Berechtigungen) -> null zurückgeben
+        }
+
+        return null;
+    }
+
+    // Einfache Aufteilung einer CommandLine in exe und restliche Argumente
+    static (string exe, string args) SplitCommandLine(string commandLine)
+    {
+        if (string.IsNullOrEmpty(commandLine))
+            return (null, null);
+
+        commandLine = commandLine.Trim();
+
+        if (commandLine.StartsWith("\""))
+        {
+            int secondQuote = commandLine.IndexOf('"', 1);
+            if (secondQuote > 1)
+            {
+                string exe = commandLine.Substring(1, secondQuote - 1);
+                string rest = commandLine.Length > secondQuote + 1 ? commandLine.Substring(secondQuote + 1).Trim() : string.Empty;
+                return (exe, rest);
+            }
+        }
+        else
+        {
+            int firstSpace = commandLine.IndexOf(' ');
+            if (firstSpace > 0)
+            {
+                string exe = commandLine.Substring(0, firstSpace);
+                string rest = commandLine.Substring(firstSpace + 1).Trim();
+                return (exe, rest);
+            }
+            else
+            {
+                return (commandLine, string.Empty);
+            }
+        }
+
+        return (commandLine, string.Empty);
     }
 
     static double GetCpuUsage(Process process)
